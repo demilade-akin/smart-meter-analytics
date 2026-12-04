@@ -1,0 +1,235 @@
+% =============================================================================
+%  Phase 5 presentation (10-15 minutes), Beamer + Moloch theme.
+%  Same numbers and figures as main.tex. Timings in "% ~" comments add up to about 13 minutes.
+%  Build: latexmk -pdf -outdir=build slides.tex
+% =============================================================================
+\documentclass[11pt,aspectratio=169]{beamer}
+\usetheme{moloch}
+\usepackage[T1]{fontenc}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{graphicx}
+\graphicspath{{../figures/}}
+
+\title{Forecasting Household Month End Electricity Bills from Smart Meter Data}
+\subtitle{TME6014 Data Analytics \textperiodcentered{} Phase 5 Final Presentation}
+\author{Akinbobola Akin \and Adejuwon Oluwasegun Isaac \and Edehi Andrew Igue}
+\date{December 2026}
+% CHECK: set the presentation date.
+
+\newcommand{\gbp}[1]{\pounds#1}
+
+\begin{document}
+
+\maketitle
+
+% ~0.5 min
+\begin{frame}{The problem}
+  \begin{itemize}
+    \item Households see the bill \alert{after} the month, when the usage behind it can no longer change.
+    \item A smart meter shows the usage so far but gives no forecast for the month.
+    \item We set out to tell a household mid-month what its bill will be, how sure we are, and whether the month
+    will be unusually expensive.
+  \end{itemize}
+  \vfill
+  {\small Bill = computed proxy: kWh $\times$ 14.228\,p (published standard tariff). Not a real invoice.}
+\end{frame}
+
+% ~1 min
+\begin{frame}{Research question and objectives}
+  \begin{block}{Question}
+    On day $d$ of a billing month, how accurately can a household's month-end bill be projected, with a prediction
+    interval? And when should the household be alerted?
+  \end{block}
+  \begin{enumerate}
+    \item Daily totals and a monthly bill proxy for every household
+    \item Projection with a 90\% interval, compared with three simple benchmarks
+    \item One pooled model vs one model per household
+    \item An alert rule: projected bill more than $X$\% above the household's usual bill
+  \end{enumerate}
+\end{frame}
+
+% ~1 min
+\begin{frame}{Data and pipeline}
+  \centering
+  \small
+  \begin{tabular}{@{}l >{\raggedright\arraybackslash}p{0.38\textwidth} >{\raggedright\arraybackslash}p{0.40\textwidth}@{}}
+    \toprule
+    Phase & Result & Key decision \\
+    \midrule
+    1 Proposal & 167.8M readings, 5,566 London households & Regression on day $d$, three benchmarks \\
+    2 Preparation & 106,225 complete household-months & Expose hidden gaps; 99.84\% real readings kept \\
+    3 Features & 254,421 day-$d$ rows, 4,428 Std households & Predict only the kWh still to come \\
+    4 Modelling & Test: Oct 2013--Jan 2014, 4,118 households & Split by month; test set used once \\
+    \bottomrule
+  \end{tabular}
+  \vfill
+  \raggedright Low Carbon London trial, UK Power Networks (London Datastore / Kaggle, CC BY 4.0).
+\end{frame}
+
+% ~1 min
+\begin{frame}{Most months run at an even pace}
+  \centering
+  \includegraphics[width=0.95\textwidth,height=0.66\textheight,keepaspectratio]{p3_share_by_day.png}\par
+  \small By day 14 the median household has used 45.7\% of its month. Extending the daily rate (the
+  \alert{run-rate}) is already a strong forecast.
+\end{frame}
+
+% ~0.75 min
+\begin{frame}{Winter costs more}
+  \centering
+  \includegraphics[width=0.95\textwidth,height=0.66\textheight,keepaspectratio]{p3_monthly_trend_temp.png}\par
+  \small Winter use is 48.1\% above summer, so the alert compares each month with the same month a year earlier.
+\end{frame}
+
+% ~1 min
+\begin{frame}{Approach}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \textbf{Forecast}
+      \begin{itemize}
+        \item Days $1..d$ are on the meter: predict only the rest
+        \item Forecast days $d = 7, 14, 21$
+        \item Pooled gradient boosting learns the \alert{correction} to the run-rate
+        \item 90\% range: conformalized quantile regression
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \textbf{Evaluation}
+      \begin{itemize}
+        \item Split by calendar month, so no later month leaks into training
+        \item Three validation folds in Jan--Sep 2013
+        \item Four test months, Oct 2013--Jan 2014
+        \item Benchmarks: run-rate, last month, same month last year
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ~1.5 min
+\begin{frame}{Results at a glance}
+  \centering
+  \includegraphics[height=0.78\textheight]{p5_dashboard.png}
+\end{frame}
+
+% ~1 min
+\begin{frame}{Beating the benchmarks}
+  \centering
+  \begin{tabular}{@{}lrr@{}}
+    \toprule
+    Approach & MAE (\pounds) & RMSE (\pounds) \\
+    \midrule
+    Same month last year & 9.84 & 21.53 \\
+    Last month & 7.21 & 14.84 \\
+    Run-rate & 3.80 & 8.60 \\
+    \alert{Gradient boosting} & \alert{3.60} & \alert{8.06} \\
+    \bottomrule
+  \end{tabular}
+  \vfill
+  \begin{itemize}
+    \item Past bills alone miss by two to three times as much as the run-rate
+    \item The model beats all three, and the run-rate by \gbp{0.20} per bill (about 5\%)
+  \end{itemize}
+\end{frame}
+
+% ~1 min
+\begin{frame}{Accuracy versus time to act}
+  \centering
+  \includegraphics[width=0.95\textwidth]{p5_accuracy_vs_lead_time.png}\par
+  \small Later forecasts are more accurate but leave less time to act. We alert on \alert{day 14}.
+\end{frame}
+
+% ~1 min
+\begin{frame}{How sure are we?}
+  \centering
+  \includegraphics[width=0.95\textwidth,height=0.6\textheight,keepaspectratio]{p4_interval_coverage.png}\par
+  \small The 90\% range contains the actual bill 88.9\% of the time (mean width \gbp{14.44}), and holds for large
+  households (87.1\%). Autumn projections run low, so budget to the top of the range.
+\end{frame}
+
+% ~0.75 min
+\begin{frame}{One model for everyone}
+  \begin{columns}[c]
+    \begin{column}{0.58\textwidth}
+      \includegraphics[width=\textwidth]{p4_pooled_vs_household.png}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{itemize}
+        \item Trusting a household's own history makes forecasts \alert{worse} (\gbp{3.92})
+        \item Pooled model is best (\gbp{3.27})
+        \item About 20 months per household is too little to learn each home separately
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ~1 min
+\begin{frame}{The alert: day 14, $X = 20\%$, seasonal baseline}
+  \centering
+  \includegraphics[width=0.92\textwidth,height=0.55\textheight,keepaspectratio]{p4_alerts.png}\par
+  \small
+  \begin{itemize}
+    \item Triggered by the run-rate against the same month last year (else the 3-month mean): 79.7\% precision and
+    79.7\% recall
+    \item Quality hardly changes from 10\% to 30\%, so households can choose $X$
+    \item Alerting on the low end of the range is 98.4\% precise and suits a ``near-certain overrun'' message
+  \end{itemize}
+\end{frame}
+
+% ~1 min
+\begin{frame}{Recommendations}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \textbf{Households}
+      \begin{itemize}
+        \item Check the projection from day 7, but read it as rough
+        \item Act on the day-14 alert: four in five are real
+        \item Budget to the top of the range
+        \item Set your own threshold
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \textbf{Suppliers and app developers}
+      \begin{itemize}
+        \item One pooled model for all customers
+        \item Simple run-rate trigger; model number and range in the message
+        \item A stronger alert when even the low end of the range is over
+        \item Recalibrate ranges each season
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ~0.75 min
+\begin{frame}{Limitations and next steps}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \textbf{Limitations}
+      \begin{itemize}
+        \item Bill proxy: no standing charge or VAT
+        \item Standard tariff, complete months only
+        \item Four autumn--winter test months
+        \item No evidence yet that alerts change behaviour
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \textbf{Next steps}
+      \begin{itemize}
+        \item Time-of-use tariffs
+        \item Full-year, rolling evaluation
+        \item Handle incomplete months
+        \item A household pilot
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ~0.5 min
+\begin{frame}[standout]
+  A bill estimate with a range, while half the month is still left.\par\bigskip
+  {\normalsize \gbp{3.60} typical error \textperiodcentered{} 88.9\% coverage \textperiodcentered{} 4 in 5 overruns
+  caught at day 14}\par\bigskip
+  Questions?
+\end{frame}
+
+\end{document}
