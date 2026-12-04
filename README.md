@@ -17,11 +17,11 @@ notebooks/
   data_preparation.ipynb        Phase 2: raw CSVs -> cleaned daily and monthly tables
   feature_engineering.ipynb     Phase 3: EDA and the day-d modelling dataset
   modeling.ipynb                Phase 4: models, tuning, intervals, final test, alert layer
-src/smart_meter_analytics/      package (data/profile.py: Phase 1 data-quality profile)
+src/smart_meter_analytics/      package (data/profile.py: Phase 1 profile; viz/phase5.py: Phase 5 summary figures)
 reports/
   _template/                    shared LaTeX preamble
-  phase1/ ... phase4/           one main.tex + references.bib per phase
-  figures/                      figures written by the notebooks (p3_*, p4_*)
+  phase1/ ... phase5/           one main.tex + references.bib per phase (phase5/ also has slides.tex)
+  figures/                      figures written by the notebooks (p3_*, p4_*) and viz/phase5.py (p5_*)
   data_quality/                 Phase 1 profile report
 docs/                           course spec and rubrics (spec/), phase checklists
 ```
@@ -179,3 +179,11 @@ boosting. Headline results on the test months:
   the run-rate; 80% precision and 80% recall on test overruns.
 
 Report: `reports/phase4/main.tex`.
+
+## Final report and presentation (Phase 5)
+
+`reports/phase5/main.tex` is the final report and `reports/phase5/slides.tex` the 10-15 minute presentation (Beamer,
+Moloch theme). Both report the Phase 4 results above and reuse the `p3_*` and `p4_*` figures. The two summary figures
+`p5_dashboard.png` and `p5_accuracy_vs_lead_time.png` come from `uv run python -m smart_meter_analytics.viz.phase5`,
+which draws them from the recorded Phase 4 numbers. Build either file with `latexmk -pdf -outdir=build <file>.tex`
+from `reports/phase5/`.

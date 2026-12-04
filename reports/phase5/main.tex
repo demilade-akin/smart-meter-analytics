@@ -1,0 +1,503 @@
+% =============================================================================
+%  Phase 5: Insights, Visualization & Final Report
+%  Spec: docs/spec/phase5_details.pdf (no page limit).
+%  Numbers: the results recorded in Phases 2-4 (reports/phase2-4, README Phase 2 section, and the executed
+%  outputs of notebooks/modeling.ipynb at commit 54a17b1). A later rerun is not reported.
+%  Figures: reports/figures/p3_*, p4_* (notebooks) and p5_* (src/smart_meter_analytics/viz/phase5.py).
+%  Lines marked "% CHECK:" are review notes for the authors, not report text.
+%  Build: latexmk -pdf -outdir=build main.tex
+% =============================================================================
+\documentclass[11pt,letterpaper]{article}
+\input{../_template/preamble}
+\addbibresource{references.bib}
+
+% ---- Metadata ---------------------------------------------------------------
+\projecttitle[Bill Forecasting]{Forecasting Household Month End Electricity Bills from Smart Meter Data}
+\phaselabel{Phase 5 \,$\cdot$\, Insights, Visualization \& Final Report}
+\authors{Akinbobola Akin (3784664), Adejuwon Oluwasegun Isaac (3806766), Edehi Andrew Igue (3778767)}
+\course{TME6014 -- Data Analytics}
+\reportdate{December 4, 2026}
+% CHECK: set to the actual submission date.
+
+\begin{document}
+\maketitleblock
+
+% =============================================================================
+\section*{Executive Summary}
+\addcontentsline{toc}{section}{Executive Summary}
+
+Households see their electricity bill only after the month is over, when the usage behind it can no longer be
+changed. This project asked whether a smart meter can tell a household, part-way through the month, what the bill
+is heading for, how sure that estimate is, and whether the month will be unusually expensive.
+
+We used half-hourly readings from 4,428 standard-tariff London households~\cite{kaggle_smartmeters,
+datastore_smartmeters} and tested on four held-out months, October 2013 to January 2014. A pooled gradient boosting
+model projects the month-end bill with a typical error of \pounds 3.60, against \pounds 3.80 for simply extending the
+daily rate so far. The error shrinks from about \pounds 5 at day~7 to about \pounds 2 at day~21. A 90\% range around
+each projection contains the actual bill 88.9\% of the time, with a mean width of \pounds 14.44. An alert sent on
+day~14, when the projected bill is more than 20\% above the household's usual bill for that month, is right about
+four times in five and catches about four overruns in five.
+
+The run-rate projection is hard to beat, and the model improves on it by only about 5\%. Most of what the model
+adds is the range around the estimate and a better number early in the month. We recommend showing households the projection with its range from day~7, sending the overrun alert on
+day~14, and treating the result as a budgeting aid rather than a bill. All bills in this report are a
+\emph{computed proxy} (kWh $\times$ 14.228~p, the published standard tariff), not real invoices.
+
+% =============================================================================
+\section{Problem and Approach}
+\label{sec:approach}
+
+\subsection{Research question and objectives}
+Phase~1 set one question, stated so that it can be measured:
+
+\begin{quote}
+\textbf{On day $d$ of a billing month, how accurately can a household's month-end bill be projected, with a
+prediction interval, from its smart meter readings? And when should the household be alerted?}
+\end{quote}
+
+Accuracy is the mean absolute error (MAE) in pounds between the projection and the bill computed from the full
+month. The interval is judged by how often it contains that bill. The project set four objectives:
+\begin{enumerate}
+  \item turn half-hourly readings into daily totals and a monthly bill proxy for every household;
+  \item project the month-end bill on day $d$ with a prediction interval and compare it with three simple
+  benchmarks on months the model never saw;
+  \item compare one pooled model for all households with separate per-household models;
+  \item define an alert rule that flags a household when its projected bill exceeds a baseline by more than $X$\%.
+\end{enumerate}
+Phase~1 defined success as beating all three benchmarks on MAE, with intervals that contain the bill about as often
+as they claim. The intended users are households; energy suppliers and developers of home energy apps are secondary
+users who could build the approach into their services.
+
+\subsection{From raw readings to a forecast}
+Table~\ref{tab:pipeline} traces the data through the four earlier phases. Each step is code in one of three
+notebooks, and each writes a Parquet file that the next reads.
+
+\begin{table}[!ht]
+  \centering
+  \caption{The analysis pipeline, Phases 1--4.}
+  \label{tab:pipeline}
+  \small
+  \begin{tabularx}{\linewidth}{l Y{0.8} Y{1.2}}
+    \tableheadrow
+    \colhead{Phase} & \colhead{Result} & \colhead{Key decision} \\
+    \tableheadend
+    1. Proposal & 167.8M half-hourly readings, 5,566 households, Nov 2011 to Feb 2014 &
+    Regression on day $d$; bill = kWh $\times$ published tariff; three benchmarks fixed in advance \\
+    2. Preparation & 106,225 complete household-months from 5,548 households; 99.84\% of values are real readings &
+    Missing readings are absent rows, so a full half-hour grid exposed them; zero runs of a day or more treated as
+    faults; months kept only if complete and at least 90\% real \\
+    3. EDA and features & 84,807 standard-tariff household-months (4,428 households); 254,421 day-$d$ rows for
+    $d \in \{7, 14, 21\}$ & Predict only the remaining kWh; every feature uses information known on day $d$ \\
+    4. Modelling & Test on 48,321 rows (16,107 household-months, 4,118 households), Oct 2013 to Jan 2014 &
+    Split by calendar month; all choices made on three earlier validation folds; test set used once \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+On day $d$ the kWh for days $1..d$ is already on the meter. Every model therefore predicts only the kWh still to
+come and adds it to the known part, so the uncertainty comes only from the remaining days. The final forecast is
+pooled histogram gradient boosting~\cite{sklearn,ke2017lightgbm} trained to predict the \emph{correction} to the
+run-rate (the ratio of the remaining kWh to what the run-rate expects). The 90\% intervals use conformalized quantile
+regression (CQR)~\cite{romano2019cqr}, a split-conformal method~\cite{lei2018conformal}.
+
+% =============================================================================
+\section{Insight Interpretation}
+\label{sec:insights}
+
+The answers below follow the parts of the research question in turn. Section~\ref{sec:visual} holds the figures
+behind them.
+
+\subsection{What the data revealed before modelling}
+Four findings from the Phase~3 exploration shaped the later decisions.
+
+Households differ far more than months do. Monthly use averages 315.96~kWh, but the median is 250.29~kWh, because a
+few large homes pull the mean up. Affluent households average 361.69~kWh a month and households in adversity
+263.86~kWh (ACORN groups~\cite{caci_acorn}), yet the groups overlap heavily. An overrun therefore has to be judged
+against the household's own history.
+
+Winter use is 48.1\% above summer, and month-average temperature tracks usage closely (correlation $-0.925$). This
+matters for the forecast and even more for the alert baseline.
+
+Most months run at an even pace. By day~14 the median household has used 45.7\% of its month, close to the 46\% an
+even pace implies (22.8\% at day~7, 68.6\% at day~21), which is why the run-rate is hard to beat. Still, one
+household-month in five falls outside 40.7\%--51.4\% at day~14. That spread leaves room for a model and calls for an
+interval.
+
+Past months help less than they seem to. Consecutive monthly bills correlate at 0.928 across all households, but
+the median correlation within one household is 0.577. Most of the pooled figure reflects big homes staying big, so
+last month on its own is a weak guide to this month.
+
+\subsection{How accurate is the projection, and when?}
+Accuracy improves steadily as the month fills in (Table~\ref{tab:byd}). At day~7 the typical error is about
+\pounds 5, at day~14 about \pounds 3.60 and at day~21 about \pounds 2. The model's gain over the run-rate is largest
+at day~7, where the run-rate has only a week to go on, and still clear at day~21. At day~14 the two are
+indistinguishable: the household-block bootstrap interval for the difference includes zero.
+
+\begin{table}[!ht]
+  \centering
+  \caption{Test MAE per monthly bill by forecast day (\pounds), with the 95\% household-block bootstrap interval
+  for gradient boosting minus run-rate (1,000 resamples).}
+  \label{tab:byd}
+  \small
+  \begin{tabularx}{\linewidth}{l r r Y{1} l}
+    \tableheadrow
+    \colhead{Day $d$} & \colhead{Run-rate} & \colhead{Gradient boosting} & \colhead{Difference (95\% CI)} &
+    \colhead{Gain clear?} \\
+    \tableheadend
+    7 & 5.534 & \textbf{5.083} & $-0.451$ ($-0.516$ to $-0.379$) & Yes \\
+    14 & 3.609 & \textbf{3.594} & $-0.015$ ($-0.053$ to $+0.027$) & No \\
+    21 & 2.248 & \textbf{2.120} & $-0.128$ ($-0.155$ to $-0.101$) & Yes \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+For a household, an estimate is only useful while there is still time to act on it. At day~7 about three weeks
+remain, but the estimate can be several pounds off. At day~21 it is within about
+\pounds 2, but only about ten days remain. Day~14 is the practical middle: half the month is left and the typical error is
+about \pounds 3.60 on a bill that averages roughly \pounds 45.
+
+\subsection{Does the model beat what a household could work out alone?}
+Phase~1 promised three benchmarks a household could compute without a model. Table~\ref{tab:test} shows the
+result on the test months.
+
+\begin{table}[!ht]
+  \centering
+  \caption{Test results over all three forecast days, October 2013 to January 2014 (\pounds). Bias is the mean of
+  forecast minus actual; negative means the forecast is too low.}
+  \label{tab:test}
+  \small
+  \begin{tabularx}{\linewidth}{L r r r r}
+    \tableheadrow
+    \colhead{Approach} & \colhead{MAE} & \colhead{RMSE} & \colhead{MdAPE \%} & \colhead{Bias} \\
+    \tableheadend
+    Same month last year (benchmark) & 9.84 & 21.53 & 12.35 & 2.33 \\
+    Last month (benchmark) & 7.21 & 14.84 & 9.29 & $-3.56$ \\
+    Run-rate (benchmark) & 3.80 & 8.60 & 4.21 & $-0.78$ \\
+    Ridge regression & 3.83 & 8.18 & 4.97 & $-1.43$ \\
+    Gradient boosting (final) & \textbf{3.60} & \textbf{8.06} & 4.24 & $-1.28$ \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+Last month and same month last year ignore the readings already on the meter, and their errors are two to three
+times the run-rate's. The month in progress carries most of the signal.
+
+The model beats all three benchmarks on MAE and RMSE, which meets Phase~1's criterion. Against the run-rate the gain
+is \pounds 0.20 per bill (about 5\%), and the bootstrap interval for the difference, $-$\pounds 0.234 to
+$-$\pounds 0.157, excludes zero. The gain is small, though. The median percentage error is no better than the
+run-rate's (4.24\% vs 4.21\%), and the model under-forecasts slightly more on average ($-$\pounds 1.28 vs
+$-$\pounds 0.78). It learned the typical correction to the run-rate, which helps most where the run-rate is weakest:
+early in the month and in months that start unusually.
+
+\paragraph{Why every approach under-forecasts in late autumn} In October and November 2013 the model's bias is
+$-$\pounds 1.63 and $-$\pounds 2.78. Usage rises \emph{within} those months as days get shorter and colder, so the
+first two weeks understate the rest. In autumn the actual bill is more likely to land above the projection than
+below it.
+
+\subsection{How reliable is the range?}
+The CQR range was built to contain the actual bill 90\% of the time. On the test months it does so 88.9\% of the
+time, with a mean width of \pounds 14.44. Coverage holds up across the groups where intervals usually fail: it is
+87.1\% for the largest third of households, where a fixed-width interval covers only 74.3\%. The weakest groups are
+November 2013 (86.3\%) and day~21 (86.6\%), the same cases where every model under-forecasts.
+
+A message such as ``projected \pounds 62, likely between \pounds 55 and \pounds 70'' tells a household where the
+bill is heading and how much to budget for. Roughly one month in ten will still land outside the range, more often
+in late autumn.
+
+\subsection{One model for everyone, or one per household?}
+One pooled model wins (Figure~\ref{fig:pooled}). Per-household corrections get \emph{worse} the more they trust the
+household's own past: fully trusting it gives a mean validation MAE of \pounds 3.92, while shrinking it all the way
+back gives \pounds 3.43, which is simply the run-rate. The pooled model reaches \pounds 3.27. Adding each household's
+own past corrections to the pooled model as extra inputs makes it slightly worse (\pounds 3.32).
+
+The useful pattern, that a household running above its usual level tends to keep running above it, is shared
+across homes. A household's own month-to-month quirks do not repeat. With a median of about 20 months per household,
+there is too little history to learn a separate model for each. For a supplier, one model covers every customer and
+needs no per-home training.
+
+\subsection{When should a household be alerted?}
+The alert compares the projection with a \emph{baseline}, the household's usual bill for that month, and fires
+when the projection is more than $X$ above it. Three choices were made on validation data and checked on the test
+months.
+
+The baseline is the same month last year, with the trailing 3-month mean as a fallback. A 3-month mean alone labels
+35.2\% of test months as overruns, because in autumn and winter it compares each month with the cheaper months before
+it. Same month last year is fair across seasons but does not exist for newer households; with the fallback the rule
+is available for 99.8\% of household-months.
+
+The alert is sent on day~14. Alert quality rises with $d$ (Figure~\ref{fig:leadtime}), but at day~21 little time is
+left, and at day~7 the model-based alert misses 43\% of overruns.
+
+The threshold defaults to $X = 20\%$. Alert quality barely changes between 10\% and 30\%, so $X$ is best left to the
+household as a personal tolerance.
+
+The alert is triggered by the run-rate projection. On validation the two are close (F1 0.785 vs
+0.778); on the test months the run-rate rule has 79.7\% precision and 79.7\% recall, against 85.5\% and 70.6\% for
+the model rule, which alerts less often because of its downward bias. Precision and recall are equal because the
+rule happened to alert on 13.4\% of household-months, exactly the share that overran, so its false alarms and missed
+overruns balance. A third rule, alerting only when the \emph{lower} end of the range is above the threshold, is
+right 98.4\% of the time but catches only 31.3\% of overruns.
+
+In practice, about four in five day-14 alerts are real, and about four in five real overruns get an alert with
+half the month still to go. For the yes/no decision a simple threshold does as well as the model. The model earns its
+place through the number and range shown inside the alert.
+
+\subsection{Results against the objectives}
+Table~\ref{tab:objectives} relates each objective to its outcome and to Phase~1's success criteria.
+
+\begin{table}[!ht]
+  \centering
+  \caption{Objectives, success criteria and outcomes.}
+  \label{tab:objectives}
+  \small
+  \begin{tabularx}{\linewidth}{Y{0.75} Y{0.85} Y{1.4}}
+    \tableheadrow
+    \colhead{Objective} & \colhead{Criterion} & \colhead{Outcome} \\
+    \tableheadend
+    1. Daily totals and bill proxy & Reproducible, documented pipeline &
+    \textbf{Met.} 106,225 complete household-months, every cleaning step logged with row counts \\
+    2. Projection with interval vs benchmarks & Beat all three benchmarks on MAE; interval covers about as claimed &
+    \textbf{Met, modestly.} MAE \pounds 3.60 vs \pounds 3.80 (run-rate), \pounds 7.21 and \pounds 9.84; coverage
+    88.9\% for a 90\% target. No gain at day~14 \\
+    3. Pooled vs per-household & Identify the better approach &
+    \textbf{Met.} Pooled wins (validation \pounds 3.27 vs \pounds 3.43 at best per household) \\
+    4. Alert rule & A rule with stated $d$, $X$ and baseline &
+    \textbf{Met.} Day~14, $X = 20\%$, same month last year else 3-month mean; 79.7\% precision and recall \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+% =============================================================================
+\section{Visual Communication}
+\label{sec:visual}
+
+\subsection{Results at a glance}
+Figure~\ref{fig:dashboard} summarises the results on one page for a non-technical reader. The four tiles give the
+headline numbers. The charts below them show that accuracy depends on how far into the month the forecast is made,
+and that the model's gain is real at days~7 and~21 but not at day~14.
+
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=\linewidth]{p5_dashboard.png}
+  \caption{Results dashboard for the test months. Error falls by more than half from day~7 to day~21. On the right,
+  the model's gain is the distance of each dot from zero; only the day-14 interval crosses zero.}
+  \label{fig:dashboard}
+\end{figure}
+
+\subsection{Why the run-rate is hard to beat}
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=0.85\linewidth]{p3_share_by_day.png}
+  \caption{Share of the month's usage recorded by each day, with the 10th to 90th percentile band. The median sits
+  on the even-pace line, which is why extending the daily rate works well. The band shows how far individual months
+  stray from it.}
+  \label{fig:share}
+\end{figure}
+
+Because most months run at an even pace (Figure~\ref{fig:share}), the run-rate is already a good forecast, and a
+model can only improve on it at the edges of the band. The band is widest early in the month, which is where the
+model helps most.
+
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=0.95\linewidth]{p3_monthly_trend_temp.png}
+  \caption{Mean monthly usage and temperature across the study period. Usage rises as temperature falls, and the
+  winter peaks are why the alert baseline compares like seasons.}
+  \label{fig:season}
+\end{figure}
+
+The seasonal swing in Figure~\ref{fig:season} makes a naive baseline misleading. Comparing a November bill with the
+summer months before it would flag almost every household, while comparing it with last November would not.
+
+\subsection{Accuracy, timing and bias}
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=\linewidth]{p5_accuracy_vs_lead_time.png}
+  \caption{Forecast error (left) and alert F1 at $X = 20\%$ (right) by forecast day, with the approximate days left
+  in the month. Both improve as the month goes on while the time left to act shrinks; day~14 balances the two.}
+  \label{fig:leadtime}
+\end{figure}
+
+Figure~\ref{fig:leadtime} shows the trade-off a household faces: waiting buys accuracy but leaves less time to
+change behaviour. The run-rate rule is at least as good as the model rule on every day, which is why it triggers the
+alert.
+
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=\linewidth]{p4_test_error.png}
+  \caption{Test MAE by forecast day (left) and mean bias by test month (right). Every approach is below zero in
+  October and November, so autumn projections run low.}
+  \label{fig:testerr}
+\end{figure}
+
+The right panel of Figure~\ref{fig:testerr} shows something the headline MAE hides: in the months when bills rise
+fastest, all methods under-forecast. That is the main reason to show a range alongside the number.
+
+\subsection{Uncertainty and model choice}
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=\linewidth]{p4_interval_coverage.png}
+  \caption{Coverage of three 90\% interval methods by forecast day, month and household size (left) and mean width
+  (right). CQR stays near the 90\% line in every group, while the fixed-width method fails large households.}
+  \label{fig:coverage}
+\end{figure}
+
+CQR was chosen because it is the only method that reaches close to 90\% for small and large households alike
+without being the widest (Figure~\ref{fig:coverage}).
+
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=0.75\linewidth]{p4_pooled_vs_household.png}
+  \caption{Validation MAE of per-household models with increasing shrinkage toward the run-rate, the pooled model
+  with and without household history, and the run-rate. Trusting a household's own history makes forecasts worse,
+  and the pooled model is best.}
+  \label{fig:pooled}
+\end{figure}
+
+\subsection{Alert behaviour}
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=\linewidth]{p4_alerts.png}
+  \caption{Test precision and recall of the three alert rules against the threshold $X$, at day~14. The lines are
+  nearly flat between 10\% and 30\%, so $X$ can be a household setting. The lower-bound rule is precise but misses
+  most overruns.}
+  \label{fig:alerts}
+\end{figure}
+
+Figure~\ref{fig:alerts} supports two design decisions. The household can set the threshold without hurting alert
+quality, and the lower-bound rule suits a rarer ``you will almost certainly overrun'' message better than the main
+alert.
+
+% =============================================================================
+\section{Recommendations}
+\label{sec:recs}
+
+\subsection{For households}
+\begin{itemize}
+  \item Check the projection from the end of the first week for early planning, but treat the day-7 number as rough:
+  it is typically about \pounds 5 off.
+  \item Act on the day-14 alert. Four in five are real, and half the month remains to cut back.
+  \item Budget to the top of the range, especially in October and November, when projections run low.
+  \item Set the alert threshold to your own tolerance. The default is 20\%, but anything from 10\% to 30\% works
+  about as well.
+\end{itemize}
+
+\subsection{For energy suppliers and app developers}
+\begin{itemize}
+  \item Use one pooled model for all customers. It beat per-household models and needs no per-home training.
+  \item Keep the alert trigger simple (the run-rate threshold) and use the model for the number and range shown in
+  the message.
+  \item Offer two levels of message: the standard alert, and a stronger ``near-certain overrun'' message when even the
+  low end of the range exceeds the threshold (98.4\% precision in testing).
+  \item Recalibrate the intervals each season and monitor coverage month by month. Late autumn is where it slipped.
+  \item State that the figure is an estimate of energy cost, excluding standing charges and VAT.
+\end{itemize}
+
+Table~\ref{tab:deploy} collects the recommended settings.
+
+\begin{table}[!ht]
+  \centering
+  \caption{Recommended settings for a household bill-forecast service.}
+  \label{tab:deploy}
+  \small
+  \begin{tabularx}{\linewidth}{l Y{1}}
+    \tableheadrow
+    \colhead{Setting} & \colhead{Recommendation and reason} \\
+    \tableheadend
+    Forecast & Pooled gradient boosting on the correction to the run-rate; beat every benchmark on test MAE \\
+    Range & 90\% CQR interval; 88.9\% coverage, steady across household sizes \\
+    When to show & From day~7, updated daily; early numbers help planning even when rough \\
+    Alert day & Day~14; half the month left, alert F1 near 0.8 \\
+    Threshold $X$ & 20\% by default, adjustable by the household; quality flat from 10\% to 30\% \\
+    Baseline & Same month last year, else the trailing 3-month mean; seasonally fair, available for 99.8\% of months \\
+    Trigger & Run-rate projection above the threshold; as good as the model for the yes/no decision \\
+    Message & Projected bill, its range, the baseline and the reason for the alert \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\subsection{Limitations}
+\begin{itemize}
+  \item Bills are a proxy: kWh $\times$ 14.228~p, with no standing charge, VAT or real billing cycle.
+  \item Only standard-tariff households were modelled. Time-of-use households, the stretch goal, were left out.
+  \item Phase~2 kept only complete months with at least 90\% real readings. A live service would face gaps it
+  cannot see in advance.
+  \item The four test months are autumn and winter, when usage rises within the month. Results in spring and summer
+  are likely better but were not tested on held-out data.
+  \item About two years of history is too little to learn seasonality reliably, and same-month-last-year exists only
+  from late 2012.
+  \item Conformal coverage assumes future errors resemble past ones, which seasonal data does not strictly
+  satisfy~\cite{hyndman2021fpp3}. A cold snap can break it.
+  \item The 2011--2014 trial households and 2013 prices may not represent today's homes or tariffs.
+  \item We measured whether forecasts and alerts are accurate. Whether households would act on them is untested, and
+  the example-household charts promised in Phase~1 are not included.
+  % CHECK: household examples were dropped because the Phase 4 prediction export was overwritten by a later
+  % rerun; mention or remove this sentence as the team prefers.
+\end{itemize}
+
+\subsection{Future work}
+\begin{itemize}
+  \item Extend to time-of-use tariffs, where the bill depends on when electricity is used as well as how much.
+  \item Test across a full year, ideally with a rolling-origin evaluation, and add a seasonal adjustment for months
+  whose use rises within the month.
+  \item Handle incomplete months so the service works on real, gappy meter data.
+  \item Run a small pilot to measure whether alerts change behaviour and which message format households trust.
+\end{itemize}
+
+% =============================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+Smart meter readings can tell a household, part-way through the month, where its bill is heading. The run-rate
+alone gets most of the way. A pooled gradient boosting model improves on it by about 5\% overall, most clearly early
+in the month, and its 90\% range stays close to target across household sizes. A simple day-14 alert against the
+household's own seasonal baseline catches about four in five overruns with half the month left to act. Most of the
+system's value comes from the range and from the timing, since the point forecast is only slightly sharper than the
+run-rate.
+
+\printbibliography[title={References}]
+
+% =============================================================================
+\clearpage
+\appendix
+\section{Reproducibility}
+\label{app:repro}
+
+Every number and figure comes from code in the project repository. The notebooks run in order, and each writes
+Parquet files that the next one reads.
+
+\begin{table}[!ht]
+  \centering
+  \caption{Notebooks and scripts.}
+  \label{tab:repro}
+  \small
+  \begin{tabularx}{\linewidth}{l Y{1}}
+    \tableheadrow
+    \colhead{Code} & \colhead{Reads $\rightarrow$ writes} \\
+    \tableheadend
+    \code{notebooks/data\_preparation.ipynb} & raw CSVs (downloaded by \code{kagglehub}), \code{Tariffs.xlsx}
+    $\rightarrow$ \code{daily}, \code{monthly}, \code{monthly\_encoded} Parquet \\
+    \code{notebooks/feature\_engineering.ipynb} & daily and monthly tables $\rightarrow$
+    \code{features\_day\_d.parquet}, \code{p3\_*.png} figures \\
+    \code{notebooks/modeling.ipynb} & day-$d$ dataset $\rightarrow$ \code{predictions\_test.parquet},
+    \code{p4\_*.png} figures \\
+    \code{src/.../viz/phase5.py} & recorded Phase~4 results $\rightarrow$ \code{p5\_dashboard.png},
+    \code{p5\_accuracy\_vs\_lead\_time.png} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+Each notebook keeps paths and thresholds in its first cell and ends with checks that stop it if any fails (eight in
+Phase~2, nine in Phase~4, including that no training or calibration row comes from the test months). The data are
+not committed; the README explains how to obtain them.
+
+\section{Supplementary Figure}
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=0.85\linewidth]{p3_runrate_error.png}
+  \caption{Benchmark errors by forecast day (Phase~3). The run-rate improves as the month progresses while the
+  history-only benchmarks do not, which is why the month in progress drives the forecast.}
+  \label{fig:runrate}
+\end{figure}
+
+\end{document}
